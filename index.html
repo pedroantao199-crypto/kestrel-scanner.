@@ -1,0 +1,208 @@
+ 
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kestrel Scanner</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
+<style>
+body{background:#0b1020;color:white;font-family:Arial;padding:18px}
+main{max-width:600px;margin:auto}
+.box{background:#172238;padding:18px;border-radius:14px;margin:15px 0}
+h1{color:#29d99a}
+select,button{padding:13px;border-radius:8px;border:0;margin:5px}
+button{background:#16835f;color:white;font-weight:bold}
+select{background:#263550;color:white}
+#status{color:#f3c969}
+#signal{font-size:32px;font-weight:bold;text-align:center}
+#score{font-size:36px;text-align:center}
+#price{font-size:26px}
+small{color:#aab7cc}
+</style>
+</head>
+<body>
+<main>
+<h1>KESTREL SCANNER</h1>
+<small>FOREX • TICKS EM TEMPO REAL • EXPIRAÇÃO 10 SEGUNDOS</small>
+
+<div class="box">
+<select id="pair">
+<option>EURUSD</option>
+<option>GBPUSD</option>
+<option>USDJPY</option>
+<option>AUDUSD</option>
+<option>USDCAD</option>
+<option>USDCHF</option>
+<option>NZDUSD</option>
+</select>
+<button id="connect">CONECTAR</button>
+<p id="status">Desconectado</p>
+<div id="price">Cotação: —</div>
+</div>
+
+<div class="box">
+<small>SINAL ATUAL</small>
+<div id="signal">AGUARDANDO</div>
+<div id="score">—</div>
+<p id="details">Aguardando ticks reais.</p>
+</div>
+
+<div class="box">
+<b>REGISTRO</b>
+<p id="log">Nenhum evento.</p>
+</div>
+
+<div class="box">
+<small>
+A pontuação é experimental, não representa probabilidade de acerto.
+A cotação externa pode divergir da Pocket Option.
+Este scanner não opera automaticamente e não inclui OTC.
+Teste somente em conta demo.
+</small>
+</div>
+</main>
+
+<script>
+let conn=null;
+let active=false;
+let pair="EURUSD";
+let ticks=[];
+let lastTick=0;
+
+const $=id=>document.getElementById(id);
+
+function status(s){$("status").textContent=s;}
+
+function log(s){$("log").textContent=s;}
+
+function reset(){
+ ticks=[];
+ $("signal").textContent="AGUARDANDO";
+ $("score").textContent="—";
+ $("details").textContent="Coletando ticks.";
+}
+
+function receive(data){
+ if(Array.isArray(data)){
+  data.forEach(receive);
+  return;
+ }
+ if(!data || String(data.symbol).toUpperCase()!==pair)return;
+
+ let p=Number(data.mid);
+ if(!p)p=(Number(data.bid)+Number(data.ask))/2;
+ if(!Number.isFinite(p)||p<=0)return;
+
+ let now=Date.now();
+ lastTick=now;
+ ticks.push({p,time:now});
+ ticks=ticks.filter(x=>now-x.time<=10000);
+
+ $("price").textContent="Cotação: "+p.toFixed(pair==="USDJPY"?3:5);
+
+ analyze();
+}
+
+function analyze(){
+ let now=Date.now();
+ if(now-lastTick>3000){
+  $("signal").textContent="FEED PARADO";
+  $("score").textContent="—";
+  return;
+ }
+
+ if(ticks.length<20){
+  $("signal").textContent="COLETANDO";
+  $("score").textContent=ticks.length+"/20";
+  return;
+ }
+
+ let prices=ticks.map(x=>x.p);
+ let changes=prices.slice(1).map((p,i)=>p-prices[i]);
+ let net=prices.at(-1)-prices[0];
+ let up=changes.filter(x=>x>0).length;
+ let down=changes.filter(x=>x<0).length;
+ let direction=net>0?"CALL":net<0?"PUT":"NEUTRO";
+ let dominance=Math.max(up,down)/changes.length;
+ let score=Math.min(95,Math.round(50+(dominance-.5)*100+
+  Math.min(Math.abs(net)/Math.max(changes.reduce((a,b)=>a+Math.abs(b),0)/changes.length,1e-12),2)*10));
+
+ if(score>=70 && direction!=="NEUTRO"){
+  $("signal").textContent=direction;
+  $("signal").style.color=direction==="CALL"?"#29d99a":"#ff6377";
+ }else{
+  $("signal").textContent="SEM ENTRADA";
+  $("signal").style.color="#f3c969";
+ }
+
+ $("score").textContent=score+"/100";
+ $("details").textContent="Ticks: "+ticks.length+
+  " | Dominância: "+Math.round(dominance*100)+"%";
+}
+
+async function connect(){
+ if(!window.signalR){
+  status("Erro: biblioteca não carregou.");
+  return;
+ }
+ $("connect").disabled=true;
+ pair=$("pair").value;
+ reset();
+ status("Conectando ao feed...");
+
+ try{
+  conn=new signalR.HubConnectionBuilder()
+   .withUrl("https://biquote.io/hubs/tick")
+   .withAutomaticReconnect()
+   .build();
+
+  conn.on("ReceiveTick",receive);
+
+  conn.onreconnected(async()=>{
+   await conn.invoke("Subscribe",[pair]);
+   status("Reconectado: "+pair);
+  });
+
+  await conn.start();
+  await conn.invoke("Subscribe",[pair]);
+
+  active=true;
+  status("CONECTADO • "+pair);
+  $("connect").textContent="DESCONECTAR";
+  log("Inscrição enviada para "+pair);
+
+ }catch(e){
+  status("Falha: "+e.message);
+  log(e.message);
+  conn=null;
+  active=false;
+  $("connect").textContent="CONECTAR";
+ }
+ $("connect").disabled=false;
+}
+
+async function disconnect(){
+ if(conn)await conn.stop();
+ conn=null;
+ active=false;
+ $("connect").textContent="CONECTAR";
+ status("Desconectado");
+ reset();
+}
+
+$("connect").onclick=()=>active?disconnect():connect();
+
+$("pair").onchange=async()=>{
+ if(active){
+  await disconnect();
+  pair=$("pair").value;
+  await connect();
+ }else{
+  pair=$("pair").value;
+  reset();
+ }
+};
+</script>
+</body>
+</html>
