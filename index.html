@@ -1,0 +1,124 @@
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kestrel Scanner</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
+<style>
+body{background:#10141d;color:#fff;font-family:Arial;padding:18px;margin:0}
+h1{color:#36d6a0}
+button{background:#16a779;color:white;border:0;padding:14px;border-radius:8px;width:100%;font-size:16px}
+.card{background:#1d2634;padding:14px;border-radius:10px;margin:12px 0}
+.price{font-size:22px;font-weight:bold}
+small{color:#aab5c5}
+.call{color:#36d6a0}.put{color:#ff7373}
+</style>
+</head>
+<body>
+<h1>KESTREL SCANNER</h1>
+<p>Forex • Expiração experimental: 10 segundos</p>
+<div class="card">
+<div id="status">Desconectado</div>
+<button onclick="connect()">CONECTAR</button>
+</div>
+<div id="market"></div>
+<div class="card">
+<h3>Último sinal</h3>
+<div id="signal">Aguardando dados...</div>
+<small id="signalInfo"></small>
+</div>
+<small>O indicador é experimental. Pontuação não representa probabilidade de acerto.</small>
+
+<script>
+const HUB="https://biquote.io/hubs/tick";
+const pairs=["EURUSD","GBPUSD","USDJPY","AUDUSD","USDCAD","USDCHF","NZDUSD"];
+const history={};
+let connection=null;
+
+pairs.forEach(p=>{
+ history[p]=[];
+ document.getElementById("market").innerHTML+=`
+ <div class="card">
+ <b>${p}</b>
+ <div class="price" id="price-${p}">Aguardando...</div>
+ <small id="info-${p}">Sem cotação recebida</small>
+ </div>`;
+});
+
+function status(t){document.getElementById("status").textContent=t;}
+
+async function connect(){
+ if(connection){
+  try{await connection.stop();}catch(e){}
+ }
+ status("Conectando...");
+ connection=new signalR.HubConnectionBuilder()
+ .withUrl(HUB,{
+  transport:signalR.HttpTransportType.WebSockets,
+  skipNegotiation:true
+ })
+ .withAutomaticReconnect()
+ .build();
+
+ connection.on("ReceiveTick",payload=>{
+  const ticks=Array.isArray(payload)?payload:[payload];
+  ticks.forEach(tick=>{
+   const p=tick.symbol;
+   if(!history[p])return;
+   const price=Number(tick.mid)||((Number(tick.bid)+Number(tick.ask))/2);
+   if(!Number.isFinite(price)||price<=0)return;
+   const now=Date.now();
+   history[p].push({price,time:now});
+   history[p]=history[p].filter(x=>now-x.time<=10000);
+   document.getElementById("price-"+p).textContent=price.toFixed(5);
+   document.getElementById("info-"+p).textContent=
+    history[p].length+" atualizações nos últimos 10 segundos";
+   analyze(p);
+  });
+ });
+
+ connection.onreconnecting(()=>status("Reconectando..."));
+ connection.onreconnected(async()=>{
+  status("Conectado. Reinscrevendo...");
+  await subscribe();
+ });
+ connection.onclose(()=>status("Conexão encerrada"));
+
+ try{
+  await connection.start();
+  await subscribe();
+  status("Conectado. Recebendo cotações.");
+ }catch(e){
+  status("Falha: "+e.message);
+ }
+}
+
+async function subscribe(){
+ await connection.invoke("Subscribe",pairs);
+}
+
+function analyze(p){
+ const h=history[p];
+ if(h.length<20)return;
+ const first=h[0].price;
+ const last=h[h.length-1].price;
+ const movement=last-first;
+ let path=0;
+ for(let i=1;i<h.length;i++){
+  path+=Math.abs(h[i].price-h[i-1].price);
+ }
+ if(path===0)return;
+ const strength=Math.abs(movement)/path;
+ const score=Math.round(50+Math.min(45,strength*45));
+ const signal=document.getElementById("signal");
+ const info=document.getElementById("signalInfo");
+ if(score<70 || movement===0)return;
+ const direction=movement>0?"CALL":"PUT";
+ signal.innerHTML=`<strong class="${direction==="CALL"?"call":"put"}">${p}: ${direction}</strong>`;
+ info.textContent=`Força do movimento: ${score}/95 • Janela de 10 segundos • Não é taxa de acerto`;
+}
+</script>
+</body>
+</html>
